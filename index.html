@@ -135,6 +135,12 @@ const remTag    = m  => isCurMonth(m) ? 'เหลือ ' : ''
 const remDays   = m  => isCurMonth(m) ? (dim(m) - _TODAY.getDate() + 1) : dim(m)
 // สัดส่วนของเดือนที่เหลือ (สำหรับรายจ่ายแบบเฉลี่ยทั้งเดือน เช่น ค่าน้ำมัน/Easypass)
 const proRata   = m  => remDays(m) / dim(m)
+// จำนวนวัน "ที่ใช้จริง" ของแต่ละรายการ — ถ้าผู้ใช้กดแก้เอง (override) ใช้ค่านั้น มิฉะนั้นคำนวณตามวันที่อัตโนมัติ
+// override เก็บใน settings ของเดือนนั้น (null/undefined = auto) จึงรีเซ็ตเป็น auto ได้ทุกเมื่อ
+const effWD     = (s,m) => (s && s.foodWeekdayDays!=null) ? Number(s.foodWeekdayDays) : cntWD(m)
+const effWE     = (s,m) => (s && s.foodWeekendDays!=null) ? Number(s.foodWeekendDays) : cntWE(m)
+const effFuelD  = (s,m) => (s && s.fuelDays!=null)        ? Number(s.fuelDays)        : remDays(m)
+const effEasyD  = (s,m) => (s && s.easypassDays!=null)    ? Number(s.easypassDays)    : remDays(m)
 // มูลค่ารายการกำหนดเองที่ "ยังต้องจ่าย" — ถ้ามี payDays (วันที่จ่าย) นับเฉพาะงวดที่ยังไม่ถึง (เฉพาะเดือนปัจจุบัน)
 const custEffective = (c, m) => {
   const amt = Number(c.amount||0)
@@ -248,14 +254,15 @@ function buildSummaryData(state, month) {
     allE.push({ type:r.type, companyName:r.name, category:r.name, amount:Number(r.amount||0), day, recurring:true })
   })
   const incE = allE.filter(e=>e.type==='income'), expE = allE.filter(e=>e.type==='expense')
-  const wdays = cntWD(month), wends = cntWE(month)
+  const wdays = effWD(s, month), wends = effWE(s, month)
+  const fuelDays = effFuelD(s, month), easyDays = effEasyD(s, month)
   const customInc = (s.customItems||[]).filter(c=>c.type==='income')
   const customExp = (s.customItems||[]).filter(c=>c.type==='expense')
   const foodWD = Number(s.foodWeekdayRate||0)*wdays
   const foodWE = Number(s.foodWeekendRate||0)*wends
   const fuelBase = Number(s.fuel||0), easyBase = Number(s.easypass||0)
-  const pr = proRata(month)
-  const fuelF  = fuelBase * pr, easyF = easyBase * pr   // คิดตามสัดส่วนวันที่เหลือ
+  const D = dim(month)
+  const fuelF  = fuelBase * (fuelDays / D), easyF = easyBase * (easyDays / D)   // คิดตามสัดส่วนวันที่เหลือ (แก้เองได้)
   const salF   = Number(s.salary||0)
   const odF    = Number(s.od||0)
   const totIncE = incE.reduce((a,e)=>a+Number(e.amount),0)
@@ -272,12 +279,12 @@ function buildSummaryData(state, month) {
   incE.forEach(e=>{ const c=e.companyName||'(ไม่ระบุบริษัท)'; (coMap[c]=coMap[c]||{inc:0,exp:0}).inc+=Number(e.amount) })
   expE.forEach(e=>{ const c=e.companyName||'(ไม่ระบุบริษัท)'; (coMap[c]=coMap[c]||{inc:0,exp:0}).exp+=Number(e.amount) })
   const coRows = Object.entries(coMap).sort((a,b)=>(b[1].inc+b[1].exp)-(a[1].inc+a[1].exp))
-  return { s, wdays, wends, foodWD, foodWE, fuelF, easyF, fuelBase, easyBase, salF, odF, incE, expE, customInc, customExp,
+  return { s, wdays, wends, fuelDays, easyDays, foodWD, foodWE, fuelF, easyF, fuelBase, easyBase, salF, odF, incE, expE, customInc, customExp,
            totIncE, totExpE, totalInc, totalExp, net, endBal, grpByCat, coRows }
 }
 
 function doPrint(state, month, mode) {
-  const { s, wdays, wends, foodWD, foodWE, fuelF, easyF, salF, odF, incE, expE,
+  const { s, wdays, wends, fuelDays, easyDays, foodWD, foodWE, fuelF, easyF, salF, odF, incE, expE,
           customInc, customExp, totalInc, totalExp, net, endBal, grpByCat, coRows } = buildSummaryData(state, month)
 
   /* ── print CSS (inline into new window) ── */
@@ -364,8 +371,8 @@ function doPrint(state, month, mode) {
           <div class="section-title" style="border-color:#ef4444;color:#dc2626">รายจ่าย</div>
           <div class="row indent"><span>ค่าอาหาร จ-ส (${remTag(month)}${wdays} วัน × ${fmt(s.foodWeekdayRate||0)} ฿)</span><span style="color:#dc2626">-${fmt(foodWD)} ฿</span></div>
           <div class="row indent"><span>ค่าอาหาร อา (${remTag(month)}${wends} วัน × ${fmt(s.foodWeekendRate||0)} ฿)</span><span style="color:#dc2626">-${fmt(foodWE)} ฿</span></div>
-          <div class="row indent"><span>ค่าน้ำมัน${isCurMonth(month)?` (เหลือ ${remDays(month)}/${dim(month)} วัน)`:''}</span><span style="color:#dc2626">-${fmt(fuelF)} ฿</span></div>
-          <div class="row indent"><span>ค่า Easypass${isCurMonth(month)?` (เหลือ ${remDays(month)}/${dim(month)} วัน)`:''}</span><span style="color:#dc2626">-${fmt(easyF)} ฿</span></div>
+          <div class="row indent"><span>ค่าน้ำมัน${isCurMonth(month)?` (เหลือ ${fuelDays}/${dim(month)} วัน)`:''}</span><span style="color:#dc2626">-${fmt(fuelF)} ฿</span></div>
+          <div class="row indent"><span>ค่า Easypass${isCurMonth(month)?` (เหลือ ${easyDays}/${dim(month)} วัน)`:''}</span><span style="color:#dc2626">-${fmt(easyF)} ฿</span></div>
           ${customExp.map(c=>`<div class="row indent"><span>${c.name}${(c.payDays&&c.payDays.length)?` (จ่ายวันที่ ${c.payDays.join(',')})`:''}</span><span style="color:#dc2626">-${fmt(custEffective(c,month))} ฿</span></div>`).join('')}
           ${gE.map(([cat,tot])=>`<div class="row indent"><span>${cat} (จากปฏิทิน)</span><span style="color:#dc2626">-${fmt(tot)} ฿</span></div>`).join('')}
           <div class="row bold" style="color:#dc2626"><span>รายจ่ายรวม</span><span>-${fmt(totalExp)} ฿</span></div>
@@ -656,7 +663,7 @@ function SettingsModal({ month, state, dispatch, onClose }) {
     dispatch({type:'ADD_RECURRING',item:{type:recType,name:recName.trim(),amount:Number(recAmt)||0,day:Math.min(31,Math.max(1,Number(recDay)||1))}})
     setRecName(''); setRecAmt(''); setRecDay('')
   }
-  const wdays=cntWD(month), wends=cntWE(month)
+  const wdays=effWD(s,month), wends=effWE(s,month)
   const set = (k,v) => setForm(f=>({...f,[k]:v}))
   const save = () => { const u={}; for(const k in form) u[k]=Number(form[k])||0; dispatch({type:'UPDATE_SETTINGS',month,settings:u}); onClose() }
   const preview = { inc:Number(form.salary), exp:Number(form.foodWeekdayRate)*wdays+Number(form.foodWeekendRate)*wends+(Number(form.fuel)+Number(form.easypass))*proRata(month) }
@@ -906,13 +913,34 @@ function RecurringRow({ item, dispatch }) {
    MONTHLY SUMMARY
 ══════════════════════════════════════ */
 function MonthlySummary({ month, state, dispatch }) {
-  const { s, wdays, wends, foodWD, foodWE, fuelF, easyF, fuelBase, easyBase, salF, odF, incE, expE,
+  const { s, wdays, wends, fuelDays, easyDays, foodWD, foodWE, fuelF, easyF, fuelBase, easyBase, salF, odF, incE, expE,
           customInc, customExp, totIncE, totalInc, totalExp, net, endBal, grpByCat, coRows } = buildSummaryData(state, month)
+
+  // รายการที่แก้ "จำนวนวัน" ได้ด้วย — map: field อัตรา → { field วัน, ค่า auto ตามวันที่ }
+  const DAYCFG = {
+    foodWeekdayRate: { dayField:'foodWeekdayDays', auto:()=>cntWD(month) },
+    foodWeekendRate: { dayField:'foodWeekendDays', auto:()=>cntWE(month) },
+    fuel:            { dayField:'fuelDays',        auto:()=>remDays(month) },
+    easypass:        { dayField:'easypassDays',    auto:()=>remDays(month) },
+  }
+  const isOverridden = f => { const c=DAYCFG[f]; return !!c && s[c.dayField]!=null }
 
   const [editF, setEditF] = useState(null)
   const [editV, setEditV] = useState('')
-  const startEdit = (f,v) => { setEditF(f); setEditV(String(v)) }
-  const saveEdit  = () => { dispatch({type:'UPDATE_SETTINGS',month,settings:{[editF]:Number(editV)||0}}); setEditF(null) }
+  const [editD, setEditD] = useState('')   // จำนวนวันที่กำลังแก้ (เฉพาะรายการใน DAYCFG)
+  const startEdit = (f,v) => {
+    setEditF(f); setEditV(String(v))
+    const c = DAYCFG[f]
+    if (c) setEditD(String(s[c.dayField]!=null ? s[c.dayField] : c.auto()))
+  }
+  const saveEdit  = () => {
+    const c = DAYCFG[editF]
+    const patch = { [editF]:Number(editV)||0 }
+    if (c) patch[c.dayField] = Math.max(0, Math.round(Number(editD)||0))
+    dispatch({type:'UPDATE_SETTINGS',month,settings:patch}); setEditF(null)
+  }
+  // รีเซ็ตจำนวนวันกลับไปคำนวณตามวันที่อัตโนมัติ (ลบ override)
+  const resetDays = () => { const c=DAYCFG[editF]; if(c) dispatch({type:'UPDATE_SETTINGS',month,settings:{[c.dayField]:null}}); setEditF(null) }
 
   const [addingItem, setAddingItem] = useState(null)
   const [newName, setNewName] = useState('')
@@ -1063,17 +1091,29 @@ function MonthlySummary({ month, state, dispatch }) {
             <span class="text-sm text-gray-700 flex items-center gap-1.5">
               <span class="text-gray-200">└</span> ค่าอาหาร จ-ส
               <span class="text-xs text-gray-400">(${remTag(month)}${wdays}วัน × ${fmt(s.foodWeekdayRate||0)}฿)</span>
+              ${isOverridden('foodWeekdayRate')&&html`<span class="text-[10px] text-amber-500 bg-amber-50 rounded px-1" title="แก้จำนวนวันเอง — กด ✎ แล้ว 'ตามวันที่' เพื่อกลับเป็นอัตโนมัติ">แก้วันเอง</span>`}
               <button onClick=${()=>startEdit('foodWeekdayRate',s.foodWeekdayRate||0)} class="text-gray-300 hover:text-blue-500 text-xs">✎</button>
             </span>
             <span class="font-mono text-sm text-red-500">-${fmt(foodWD)} ฿</span>
           </div>
           ${editF==='foodWeekdayRate'&&html`
-            <div class="flex items-center gap-1.5 pl-8 mt-1.5">
-              <span class="text-xs text-gray-500">อัตราต่อวัน:</span>
-              <input type="number" value=${editV} onInput=${e=>setEditV(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" autoFocus onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
-              <span class="text-xs text-gray-400">฿/วัน</span>
-              <button onClick=${saveEdit} class="text-xs px-1.5 py-1 bg-green-500 text-white rounded">✓</button>
-              <button onClick=${()=>setEditF(null)} class="text-xs px-1.5 py-1 bg-red-400 text-white rounded">✕</button>
+            <div class="pl-8 mt-1.5 space-y-1.5">
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs text-gray-500 w-20">อัตราต่อวัน:</span>
+                <input type="number" value=${editV} onInput=${e=>setEditV(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" autoFocus onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
+                <span class="text-xs text-gray-400">฿/วัน</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs text-gray-500 w-20">จำนวนวัน:</span>
+                <input type="number" value=${editD} onInput=${e=>setEditD(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" min="0" max="31" onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
+                <span class="text-xs text-gray-400">วัน (จ-ส)</span>
+                <button onClick=${()=>setEditD(String(cntWD(month)))} class="text-xs px-1.5 py-1 text-blue-500 hover:bg-blue-50 rounded" title="ใส่จำนวนวันตามปฏิทินจากวันนี้">↺ ตามวันที่ (${cntWD(month)})</button>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onClick=${saveEdit} class="text-xs px-2 py-1 bg-green-500 text-white rounded">✓ บันทึก</button>
+                <button onClick=${()=>setEditF(null)} class="text-xs px-2 py-1 bg-gray-200 text-gray-600 rounded">✕ ยกเลิก</button>
+                ${isOverridden('foodWeekdayRate')&&html`<button onClick=${resetDays} class="text-xs px-2 py-1 bg-amber-100 text-amber-700 rounded" title="กลับไปคำนวณวันอัตโนมัติตามวันที่">ใช้วันอัตโนมัติ</button>`}
+              </div>
             </div>
           `}
         </div>
@@ -1083,17 +1123,29 @@ function MonthlySummary({ month, state, dispatch }) {
             <span class="text-sm text-gray-700 flex items-center gap-1.5">
               <span class="text-gray-200">└</span> ค่าอาหาร อา
               <span class="text-xs text-gray-400">(${remTag(month)}${wends}วัน × ${fmt(s.foodWeekendRate||0)}฿)</span>
+              ${isOverridden('foodWeekendRate')&&html`<span class="text-[10px] text-amber-500 bg-amber-50 rounded px-1" title="แก้จำนวนวันเอง — กด ✎ แล้ว 'ตามวันที่' เพื่อกลับเป็นอัตโนมัติ">แก้วันเอง</span>`}
               <button onClick=${()=>startEdit('foodWeekendRate',s.foodWeekendRate||0)} class="text-gray-300 hover:text-blue-500 text-xs">✎</button>
             </span>
             <span class="font-mono text-sm text-red-500">-${fmt(foodWE)} ฿</span>
           </div>
           ${editF==='foodWeekendRate'&&html`
-            <div class="flex items-center gap-1.5 pl-8 mt-1.5">
-              <span class="text-xs text-gray-500">อัตราต่อวัน:</span>
-              <input type="number" value=${editV} onInput=${e=>setEditV(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" autoFocus onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
-              <span class="text-xs text-gray-400">฿/วัน</span>
-              <button onClick=${saveEdit} class="text-xs px-1.5 py-1 bg-green-500 text-white rounded">✓</button>
-              <button onClick=${()=>setEditF(null)} class="text-xs px-1.5 py-1 bg-red-400 text-white rounded">✕</button>
+            <div class="pl-8 mt-1.5 space-y-1.5">
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs text-gray-500 w-20">อัตราต่อวัน:</span>
+                <input type="number" value=${editV} onInput=${e=>setEditV(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" autoFocus onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
+                <span class="text-xs text-gray-400">฿/วัน</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs text-gray-500 w-20">จำนวนวัน:</span>
+                <input type="number" value=${editD} onInput=${e=>setEditD(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" min="0" max="31" onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
+                <span class="text-xs text-gray-400">วัน (อา)</span>
+                <button onClick=${()=>setEditD(String(cntWE(month)))} class="text-xs px-1.5 py-1 text-blue-500 hover:bg-blue-50 rounded" title="ใส่จำนวนวันตามปฏิทินจากวันนี้">↺ ตามวันที่ (${cntWE(month)})</button>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onClick=${saveEdit} class="text-xs px-2 py-1 bg-green-500 text-white rounded">✓ บันทึก</button>
+                <button onClick=${()=>setEditF(null)} class="text-xs px-2 py-1 bg-gray-200 text-gray-600 rounded">✕ ยกเลิก</button>
+                ${isOverridden('foodWeekendRate')&&html`<button onClick=${resetDays} class="text-xs px-2 py-1 bg-amber-100 text-amber-700 rounded" title="กลับไปคำนวณวันอัตโนมัติตามวันที่">ใช้วันอัตโนมัติ</button>`}
+              </div>
             </div>
           `}
         </div>
@@ -1102,18 +1154,30 @@ function MonthlySummary({ month, state, dispatch }) {
           <div class="flex items-center justify-between pl-5">
             <span class="text-sm text-gray-700 flex items-center gap-1.5">
               <span class="text-gray-200">└</span> ค่าน้ำมัน
-              <span class="text-xs text-gray-400">${isCurMonth(month)?html`(เหลือ ${remDays(month)}/${dim(month)} วัน × เดือนละ ${fmt(fuelBase)}฿)`:html`(เดือนละ ${fmt(fuelBase)}฿)`}</span>
+              <span class="text-xs text-gray-400">${isCurMonth(month)?html`(เหลือ ${fuelDays}/${dim(month)} วัน × เดือนละ ${fmt(fuelBase)}฿)`:html`(เดือนละ ${fmt(fuelBase)}฿)`}</span>
+              ${isOverridden('fuel')&&html`<span class="text-[10px] text-amber-500 bg-amber-50 rounded px-1" title="แก้จำนวนวันเอง — กด ✎ แล้ว 'ตามวันที่' เพื่อกลับเป็นอัตโนมัติ">แก้วันเอง</span>`}
               <button onClick=${()=>startEdit('fuel',fuelBase)} class="text-gray-300 hover:text-blue-500 text-xs">✎</button>
             </span>
             <span class="font-mono text-sm text-red-500">-${fmt(fuelF)} ฿</span>
           </div>
           ${editF==='fuel'&&html`
-            <div class="flex items-center gap-1.5 pl-8 mt-1.5">
-              <span class="text-xs text-gray-500">เดือนละ:</span>
-              <input type="number" value=${editV} onInput=${e=>setEditV(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" autoFocus onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
-              <span class="text-xs text-gray-400">฿/เดือน</span>
-              <button onClick=${saveEdit} class="text-xs px-1.5 py-1 bg-green-500 text-white rounded">✓</button>
-              <button onClick=${()=>setEditF(null)} class="text-xs px-1.5 py-1 bg-red-400 text-white rounded">✕</button>
+            <div class="pl-8 mt-1.5 space-y-1.5">
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs text-gray-500 w-20">เดือนละ:</span>
+                <input type="number" value=${editV} onInput=${e=>setEditV(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" autoFocus onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
+                <span class="text-xs text-gray-400">฿/เดือน</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs text-gray-500 w-20">วันที่เหลือ:</span>
+                <input type="number" value=${editD} onInput=${e=>setEditD(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" min="0" max="31" onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
+                <span class="text-xs text-gray-400">/ ${dim(month)} วัน</span>
+                <button onClick=${()=>setEditD(String(remDays(month)))} class="text-xs px-1.5 py-1 text-blue-500 hover:bg-blue-50 rounded" title="ใส่จำนวนวันตามปฏิทินจากวันนี้">↺ ตามวันที่ (${remDays(month)})</button>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onClick=${saveEdit} class="text-xs px-2 py-1 bg-green-500 text-white rounded">✓ บันทึก</button>
+                <button onClick=${()=>setEditF(null)} class="text-xs px-2 py-1 bg-gray-200 text-gray-600 rounded">✕ ยกเลิก</button>
+                ${isOverridden('fuel')&&html`<button onClick=${resetDays} class="text-xs px-2 py-1 bg-amber-100 text-amber-700 rounded" title="กลับไปคำนวณวันอัตโนมัติตามวันที่">ใช้วันอัตโนมัติ</button>`}
+              </div>
             </div>
           `}
         </div>
@@ -1122,18 +1186,30 @@ function MonthlySummary({ month, state, dispatch }) {
           <div class="flex items-center justify-between pl-5">
             <span class="text-sm text-gray-700 flex items-center gap-1.5">
               <span class="text-gray-200">└</span> ค่า Easypass
-              <span class="text-xs text-gray-400">${isCurMonth(month)?html`(เหลือ ${remDays(month)}/${dim(month)} วัน × เดือนละ ${fmt(easyBase)}฿)`:html`(เดือนละ ${fmt(easyBase)}฿)`}</span>
+              <span class="text-xs text-gray-400">${isCurMonth(month)?html`(เหลือ ${easyDays}/${dim(month)} วัน × เดือนละ ${fmt(easyBase)}฿)`:html`(เดือนละ ${fmt(easyBase)}฿)`}</span>
+              ${isOverridden('easypass')&&html`<span class="text-[10px] text-amber-500 bg-amber-50 rounded px-1" title="แก้จำนวนวันเอง — กด ✎ แล้ว 'ตามวันที่' เพื่อกลับเป็นอัตโนมัติ">แก้วันเอง</span>`}
               <button onClick=${()=>startEdit('easypass',easyBase)} class="text-gray-300 hover:text-blue-500 text-xs">✎</button>
             </span>
             <span class="font-mono text-sm text-red-500">-${fmt(easyF)} ฿</span>
           </div>
           ${editF==='easypass'&&html`
-            <div class="flex items-center gap-1.5 pl-8 mt-1.5">
-              <span class="text-xs text-gray-500">เดือนละ:</span>
-              <input type="number" value=${editV} onInput=${e=>setEditV(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" autoFocus onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
-              <span class="text-xs text-gray-400">฿/เดือน</span>
-              <button onClick=${saveEdit} class="text-xs px-1.5 py-1 bg-green-500 text-white rounded">✓</button>
-              <button onClick=${()=>setEditF(null)} class="text-xs px-1.5 py-1 bg-red-400 text-white rounded">✕</button>
+            <div class="pl-8 mt-1.5 space-y-1.5">
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs text-gray-500 w-20">เดือนละ:</span>
+                <input type="number" value=${editV} onInput=${e=>setEditV(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" autoFocus onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
+                <span class="text-xs text-gray-400">฿/เดือน</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs text-gray-500 w-20">วันที่เหลือ:</span>
+                <input type="number" value=${editD} onInput=${e=>setEditD(e.target.value)} class="border border-blue-400 rounded px-2 py-0.5 w-24 text-right text-sm focus:outline-none" min="0" max="31" onKeyDown=${e=>e.key==='Enter'&&saveEdit()} />
+                <span class="text-xs text-gray-400">/ ${dim(month)} วัน</span>
+                <button onClick=${()=>setEditD(String(remDays(month)))} class="text-xs px-1.5 py-1 text-blue-500 hover:bg-blue-50 rounded" title="ใส่จำนวนวันตามปฏิทินจากวันนี้">↺ ตามวันที่ (${remDays(month)})</button>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onClick=${saveEdit} class="text-xs px-2 py-1 bg-green-500 text-white rounded">✓ บันทึก</button>
+                <button onClick=${()=>setEditF(null)} class="text-xs px-2 py-1 bg-gray-200 text-gray-600 rounded">✕ ยกเลิก</button>
+                ${isOverridden('easypass')&&html`<button onClick=${resetDays} class="text-xs px-2 py-1 bg-amber-100 text-amber-700 rounded" title="กลับไปคำนวณวันอัตโนมัติตามวันที่">ใช้วันอัตโนมัติ</button>`}
+              </div>
             </div>
           `}
         </div>
