@@ -103,6 +103,48 @@ async function pushCloud(uid, state) {
   } catch (e) { console.error('pushCloud', e); return false }
 }
 
+// ── ส่งสรุปการเงินเดือนปัจจุบันขึ้น AGAPAE Widget (doc สาธารณะ agents/finance ในโปรเจกต์ agapae-studio) ──
+// widget อ่าน doc นี้เพื่อโชว์ panel การเงิน + ปฏิทินวันที่มีรายรับ/รายจ่าย
+const AGAPAE_FIN_DOC = 'https://firestore.googleapis.com/v1/projects/agapae-studio/databases/(default)/documents/agents/finance'
+const AGAPAE_PUB_KEY = 'AIzaSyCtIZVYmibm4Rwb878iEdnxHjvpVcLfs2E'
+async function pushWidgetFinance(state) {
+  try {
+    if (!hasData(state) || _TODAY.getFullYear() !== CE_YEAR) return
+    const m = _TODAY.getMonth()
+    const sum = buildSummaryData(state, m)
+    // วันไหนมีรายรับ/รายจ่าย: จากรายการในปฏิทิน + รายการประจำ + รายการกำหนดเองที่มีวันจ่าย
+    const incDays = new Set(), expDays = new Set()
+    for (const [d,entries] of Object.entries(state.months[m].days||{}))
+      (entries||[]).forEach(e=>(e.type==='income'?incDays:expDays).add(Number(d)))
+    ;(state.recurring||[]).forEach(r=>{ const d=Number(r.day); if(d>=1&&d<=dim(m)) (r.type==='income'?incDays:expDays).add(d) })
+    ;(sum.customInc||[]).forEach(c=>(c.payDays||[]).forEach(d=>incDays.add(Number(d))))
+    ;(sum.customExp||[]).forEach(c=>(c.payDays||[]).forEach(d=>expDays.add(Number(d))))
+    const intArr = set => ({ arrayValue:{ values:[...set].filter(v=>v>=1&&v<=dim(m)).sort((a,b)=>a-b).map(v=>({ integerValue:String(v) })) } })
+    const fields = {
+      title:       { stringValue:'งบการเงินเดือนนี้' },
+      monthLabel:  { stringValue:`${MONTHS_TH[m]} ${BE_YEAR}` },
+      ceYear:      { integerValue:String(CE_YEAR) },
+      monthIdx:    { integerValue:String(m) },
+      daysInMonth: { integerValue:String(dim(m)) },
+      firstDow:    { integerValue:String(fdow(m)) },
+      income:      { doubleValue: sum.totalInc },
+      expense:     { doubleValue: sum.totalExp },
+      balance:     { doubleValue: sum.endBal },
+      net:         { doubleValue: sum.net },
+      daysLeft:    { integerValue:String(remDays(m)) },
+      todayThai:   { stringValue: todayLabel },
+      incDays:     intArr(incDays),
+      expDays:     intArr(expDays),
+      by:          { stringValue:'budget2569 app' },
+      updatedAt:   { stringValue: new Date().toISOString() },
+    }
+    const mask = Object.keys(fields).map(k=>`updateMask.fieldPaths=${k}`).join('&')
+    await fetch(`${AGAPAE_FIN_DOC}?key=${AGAPAE_PUB_KEY}&${mask}`, {
+      method:'PATCH', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ fields }),
+    })
+  } catch (e) { console.error('pushWidgetFinance', e) }
+}
+
 /* ══════════════════════════════════════
    CONSTANTS
 ══════════════════════════════════════ */
@@ -1476,6 +1518,14 @@ function App() {
     window.addEventListener('focus', onFocus)
     return () => { cancelled = true; window.removeEventListener('focus', onFocus) }
   }, [session])
+
+  // ดันสรุปการเงินเดือนปัจจุบันขึ้น AGAPAE Widget ทุกครั้งที่เปิด/แก้ข้อมูล (debounce 1.2s)
+  const finTimer = useRef(null)
+  useEffect(() => {
+    clearTimeout(finTimer.current)
+    finTimer.current = setTimeout(() => pushWidgetFinance(state), 1200)
+    return () => clearTimeout(finTimer.current)
+  }, [state])
 
   const dispatch = useCallback((action) => {
     setState(prev => {
