@@ -112,13 +112,19 @@ async function pushWidgetFinance(state) {
     if (!hasData(state) || _TODAY.getFullYear() !== CE_YEAR) return
     const m = _TODAY.getMonth()
     const sum = buildSummaryData(state, m)
-    // วันไหนมีรายรับ/รายจ่าย: จากรายการในปฏิทิน + รายการประจำ + รายการกำหนดเองที่มีวันจ่าย
+    // วันไหนมีรายรับ/รายจ่าย + รายละเอียดรายวัน (dayMap: วัน → [{t,n,a}])
     const incDays = new Set(), expDays = new Set()
+    const dayMap = {}
+    const addDetail = (d,t,n,a) => {
+      d = Number(d); if (!(d>=1 && d<=dim(m))) return
+      ;(t==='income'?incDays:expDays).add(d)
+      ;(dayMap[d] = dayMap[d] || []).push({ t: t==='income'?'i':'e', n: String(n||(t==='income'?'รายรับ':'รายจ่าย')).slice(0,40), a: Math.round(Number(a||0)*100)/100 })
+    }
     for (const [d,entries] of Object.entries(state.months[m].days||{}))
-      (entries||[]).forEach(e=>(e.type==='income'?incDays:expDays).add(Number(d)))
-    ;(state.recurring||[]).forEach(r=>{ const d=Number(r.day); if(d>=1&&d<=dim(m)) (r.type==='income'?incDays:expDays).add(d) })
-    ;(sum.customInc||[]).forEach(c=>(c.payDays||[]).forEach(d=>incDays.add(Number(d))))
-    ;(sum.customExp||[]).forEach(c=>(c.payDays||[]).forEach(d=>expDays.add(Number(d))))
+      (entries||[]).forEach(e=>addDetail(d, e.type, e.companyName||e.category, e.amount))
+    ;(state.recurring||[]).forEach(r=>addDetail(r.day, r.type, r.name, r.amount))
+    ;(sum.customInc||[]).forEach(c=>(c.payDays||[]).forEach(d=>addDetail(d,'income',c.name, Number(c.amount||0)/(c.payDays.length||1))))
+    ;(sum.customExp||[]).forEach(c=>(c.payDays||[]).forEach(d=>addDetail(d,'expense',c.name, Number(c.amount||0)/(c.payDays.length||1))))
     const intArr = set => ({ arrayValue:{ values:[...set].filter(v=>v>=1&&v<=dim(m)).sort((a,b)=>a-b).map(v=>({ integerValue:String(v) })) } })
     const fields = {
       title:       { stringValue:'งบการเงินเดือนนี้' },
@@ -135,6 +141,7 @@ async function pushWidgetFinance(state) {
       todayThai:   { stringValue: todayLabel },
       incDays:     intArr(incDays),
       expDays:     intArr(expDays),
+      daysJson:    { stringValue: JSON.stringify(dayMap).slice(0,20000) },
       by:          { stringValue:'budget2569 app' },
       updatedAt:   { stringValue: new Date().toISOString() },
     }
