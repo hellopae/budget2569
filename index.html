@@ -135,6 +135,22 @@ const remTag    = m  => isCurMonth(m) ? 'เหลือ ' : ''
 const remDays   = m  => isCurMonth(m) ? (dim(m) - _TODAY.getDate() + 1) : dim(m)
 // สัดส่วนของเดือนที่เหลือ (สำหรับรายจ่ายแบบเฉลี่ยทั้งเดือน เช่น ค่าน้ำมัน/Easypass)
 const proRata   = m  => remDays(m) / dim(m)
+// วันนี้แบบ YYYY-MM-DD — ใช้ประทับ override เพื่อรู้ว่าตั้งไว้วันไหน
+const _TODAY_ISO = `${_TODAY.getFullYear()}-${String(_TODAY.getMonth()+1).padStart(2,'0')}-${String(_TODAY.getDate()).padStart(2,'0')}`
+// override "วันที่เหลือ" มีอายุแค่วันนี้ — พอข้ามวัน (stamp ≠ วันนี้) ให้ล้างทิ้ง กลับไปคิดอัตโนมัติตามวันที่
+// (เฉพาะเดือนปัจจุบันเท่านั้น เพราะค่า auto ของเดือนปัจจุบันขยับตามวัน ส่วนเดือนอื่นเป็นค่าคงที่ทั้งเดือน จึงเก็บ override ไว้)
+const DAY_OVERRIDE_FIELDS = ['foodWeekdayDays','foodWeekendDays','fuelDays','easypassDays']
+const sweepStaleDays = (months) => {
+  for (let m=0;m<12;m++) {
+    const st = months[m] && months[m].settings
+    if (!st || !isCurMonth(m)) continue
+    if (st.daysOverrideDate && st.daysOverrideDate !== _TODAY_ISO) {
+      DAY_OVERRIDE_FIELDS.forEach(f => { st[f] = null })
+      st.daysOverrideDate = null
+    }
+  }
+  return months
+}
 // จำนวนวัน "ที่ใช้จริง" ของแต่ละรายการ — ถ้าผู้ใช้กดแก้เอง (override) ใช้ค่านั้น มิฉะนั้นคำนวณตามวันที่อัตโนมัติ
 // override เก็บใน settings ของเดือนนั้น (null/undefined = auto) จึงรีเซ็ตเป็น auto ได้ทุกเมื่อ
 const effWD     = (s,m) => (s && s.foodWeekdayDays!=null) ? Number(s.foodWeekdayDays) : cntWD(m)
@@ -162,6 +178,7 @@ const defSettings = () => ({ openingBalance:0, salary:0, foodWeekdayRate:0, food
 const normalizeState = (p) => {
   const months = {}
   for (let i=0;i<12;i++) months[i] = { settings:{...defSettings(),...(p?.months?.[i]?.settings||{})}, days:p?.months?.[i]?.days||{} }
+  sweepStaleDays(months)   // ล้าง override วันที่เหลือของเดือนปัจจุบันที่ค้างจากวันก่อน → คิดอัตโนมัติตามวันนี้
   return { months, companies: Array.isArray(p?.companies)?p.companies:[], recurring: Array.isArray(p?.recurring)?p.recurring:[] }
 }
 const loadState = () => {
@@ -936,7 +953,7 @@ function MonthlySummary({ month, state, dispatch }) {
   const saveEdit  = () => {
     const c = DAYCFG[editF]
     const patch = { [editF]:Number(editV)||0 }
-    if (c) patch[c.dayField] = Math.max(0, Math.round(Number(editD)||0))
+    if (c) { patch[c.dayField] = Math.max(0, Math.round(Number(editD)||0)); patch.daysOverrideDate = _TODAY_ISO }  // ประทับวันนี้ → พรุ่งนี้ล้างเป็น auto
     dispatch({type:'UPDATE_SETTINGS',month,settings:patch}); setEditF(null)
   }
   // รีเซ็ตจำนวนวันกลับไปคำนวณตามวันที่อัตโนมัติ (ลบ override)
