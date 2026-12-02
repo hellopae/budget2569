@@ -10,6 +10,12 @@
  *  6. ส่งอีเมล via Gmail SMTP (nodemailer)
  *
  * Usage: node report.js
+ *   --month YYYY-MM   รายงานเดือนนั้น (ค.ศ.) แทนเดือนปัจจุบัน เช่น --month 2026-12 → ธ.ค. 2569
+ *   --dry-run         อ่าน Firestore + สร้าง HTML ในหน่วยความจำ แล้วหยุด (ไม่เขียนไฟล์ ไม่สร้าง PDF ไม่ส่งอีเมล)
+ *   env REPORT_NOW=YYYY-MM-DD   จำลองวันที่วันนี้ (ใช้ทดสอบข้ามปี)
+ *   env REPORT_FIXTURE=file.json  (เฉพาะ --dry-run) ใช้ข้อมูลจำลอง { "<docId>": { data: {...} } } แทนการ login/อ่าน Firestore จริง — docId ของ uid จำลองคือ FIXTURE
+ *
+ * ปี: ดูจากเดือนที่รายงาน (ไม่ตายตัว) — ปี พ.ศ. 2569 อ่าน budgets/{uid} (path เดิม) · ปีถัดไปอ่าน budgets/{uid}_{พ.ศ.}
  */
 
 import 'dotenv/config'
@@ -23,8 +29,25 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
-const CE_YEAR = 2026
-const BE_YEAR = 2569
+const argv    = process.argv.slice(2)
+const DRY_RUN = argv.includes('--dry-run')
+const argVal  = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined }
+
+// "วันนี้" — จำลองได้ด้วย REPORT_NOW เพื่อทดสอบข้ามปี
+const _TODAY = process.env.REPORT_NOW ? new Date(`${process.env.REPORT_NOW}T09:30:00`) : new Date()
+
+// เดือน/ปีที่รายงาน: ค่าเริ่มต้น = เดือนปัจจุบัน (เหมือนเดิม) · --month YYYY-MM = เดือนที่ระบุ
+const _monthArg = argVal('--month')
+if (_monthArg && !/^\d{4}-(0[1-9]|1[0-2])$/.test(_monthArg)) { console.error('[ERROR] --month ต้องเป็นรูปแบบ YYYY-MM เช่น 2026-12'); process.exit(1) }
+const REPORT_MONTH = _monthArg ? Number(_monthArg.slice(5)) - 1 : _TODAY.getMonth()
+let   CE_YEAR      = _monthArg ? Number(_monthArg.slice(0, 4)) : _TODAY.getFullYear()
+let   BE_YEAR      = CE_YEAR + 543
+const BASE_BE      = 2569   // ปีแรกของระบบ — doc เดิม budgets/{uid}
+
+/** doc id ใน Firestore (ต้องตรงกับ cloudDocIdOf ใน index.html) */
+function budgetDocId(uid, be) {
+  return be === BASE_BE ? uid : `${uid}_${be}`
+}
 
 const MONTHS_TH = [
   'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน',
@@ -63,7 +86,6 @@ function isWeekend(month, d) {
   return getDayOfWeek(month, d) === 0
 }
 
-const _TODAY = new Date()
 function isCurrentMonth(month) {
   return _TODAY.getFullYear() === CE_YEAR && _TODAY.getMonth() === month
 }
@@ -157,7 +179,9 @@ async function firestoreGet(projectId, collection, docId, idToken) {
   if (res.status === 404) throw new Error(`Document ${collection}/${docId} ไม่พบใน Firestore`)
   if (!res.ok) {
     const err = await res.json().catch(() => ({}))
-    throw new Error(`Firestore read failed: ${err?.error?.message || res.statusText}`)
+    const e = new Error(`Firestore read failed (${res.status}): ${err?.error?.message || res.statusText}`)
+    e.status = res.status
+    throw e
   }
 
   const doc = await res.json()
@@ -799,37 +823,49 @@ async function main() {
   console.log('==========================================\n')
 
   // ตรวจสอบ env
-  const required = ['FIREBASE_EMAIL', 'FIREBASE_PASSWORD', 'FIREBASE_API_KEY',
-                    'FIREBASE_PROJECT_ID', 'GMAIL_USER', 'GMAIL_APP_PASSWORD', 'REPORT_TO_EMAIL']
+  const required = DRY_RUN && process.env.REPORT_FIXTURE ? [] : ['FIREBASE_EMAIL', 'FIREBASE_PASSWORD', 'FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID',
+                    ...(DRY_RUN ? [] : ['GMAIL_USER', 'GMAIL_APP_PASSWORD', 'REPORT_TO_EMAIL'])]
   const missing = required.filter(k => !process.env[k])
   if (missing.length) {
     throw new Error(`ขาด environment variables: ${missing.join(', ')}\nรัน node setup.js ก่อนครับ`)
   }
 
-  // เดือนปัจจุบัน (0-indexed)
-  const month = new Date().getMonth()
-  console.log(`[1/5] เดือนที่รายงาน: ${MONTHS_TH[month]} พ.ศ. ${BE_YEAR} (index ${month})`)
+  // เดือนที่รายงาน (0-indexed) — ปี (CE_YEAR/BE_YEAR) ตั้งไว้ตามเดือนนี้แล้วด้านบน
+  const month = REPORT_MONTH
+  console.log(`[1/5] เดือนที่รายงาน: ${MONTHS_TH[month]} พ.ศ. ${BE_YEAR} (index ${month})${DRY_RUN ? '  [DRY-RUN: ไม่ส่งอีเมล/ไม่เขียนไฟล์]' : ''}`)
 
   // 1. Login Firebase
   console.log('[2/5] กำลัง Login Firebase...')
-  const { idToken, uid } = await firebaseLogin(
-    process.env.FIREBASE_EMAIL,
-    process.env.FIREBASE_PASSWORD,
-    process.env.FIREBASE_API_KEY
-  )
+  const fixture = (DRY_RUN && process.env.REPORT_FIXTURE) ? JSON.parse(fs.readFileSync(process.env.REPORT_FIXTURE, 'utf8')) : null
+  const { idToken, uid } = fixture
+    ? { idToken: null, uid: 'FIXTURE' }
+    : await firebaseLogin(
+        process.env.FIREBASE_EMAIL,
+        process.env.FIREBASE_PASSWORD,
+        process.env.FIREBASE_API_KEY
+      )
   console.log(`  UID: ${uid}`)
 
   // 2. อ่าน Firestore
   console.log('[3/5] กำลังอ่านข้อมูลจาก Firestore...')
   let docData
+  const docId = budgetDocId(uid, BE_YEAR)
+  console.log(`  อ่าน doc: budgets/${docId === uid ? '{uid}' : '{uid}_' + BE_YEAR} (ปี พ.ศ. ${BE_YEAR})`)
   try {
-    docData = await firestoreGet(
-      process.env.FIREBASE_PROJECT_ID,
-      'budgets',
-      uid,
-      idToken
-    )
+    if (fixture) {
+      if (!fixture[docId]) throw new Error(`Document budgets/${docId} ไม่พบใน fixture`)
+      docData = fixture[docId]
+    } else {
+      docData = await firestoreGet(
+        process.env.FIREBASE_PROJECT_ID,
+        'budgets',
+        docId,
+        idToken
+      )
+    }
   } catch (err) {
+    // ไม่มีสิทธิ์อ่าน (Security Rules ยังไม่เปิดให้ doc ของปีนี้) → หยุด ไม่ส่งรายงานเปล่าไปหลอกว่าไม่มีข้อมูล
+    if (err.status === 403) throw new Error(`${err.message}\n  → Firestore Security Rules ยังไม่อนุญาต budgets/{uid}_${BE_YEAR} (ดูโน้ตงาน Dale 2026-12-02-budget-year-2570)`)
     // ถ้าไม่มีข้อมูลใน Firestore ให้ใช้ข้อมูลว่าง
     console.warn(`  คำเตือน: ${err.message}`)
     console.warn('  จะสร้าง PDF ด้วยข้อมูลว่าง (ทดสอบ layout)')
@@ -855,6 +891,13 @@ async function main() {
   // 3. Generate PDF
   console.log('[4/5] กำลังสร้าง PDF...')
   const html = buildFullHTML(monthData, month, recurringItems)
+
+  if (DRY_RUN) {
+    const sum = buildSummaryData(monthData, month, recurringItems)
+    console.log(`  [dry-run] HTML ${html.length} bytes · มี "พ.ศ. ${BE_YEAR}": ${html.includes(`พ.ศ. ${BE_YEAR}`)} · รับ ${fmt(sum.totalIncome)} จ่าย ${fmt(sum.totalExpense)} คงเหลือ ${fmt(sum.endingBalance)}`)
+    console.log(`  [dry-run] ไฟล์ PDF จะชื่อ TANAPAT_Report_${MONTHS_TH[month]}_${BE_YEAR}.pdf · ไม่ส่งอีเมล`)
+    return
+  }
 
   // บันทึก HTML ชั่วคราว (debug)
   const debugHtmlPath = path.join(__dirname, `debug_report_${month + 1}.html`)

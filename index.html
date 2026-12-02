@@ -90,61 +90,72 @@ if (cloudEnabled) {
   fbDb   = getFirestore(app)
 }
 
-async function fetchCloud(uid) {
+// path cloud ต่อปี: ปีแรก (2569) = budgets/{uid} (path เดิม ห้ามเปลี่ยน) · ปีถัดไป = budgets/{uid}_{พ.ศ.}
+// แยก doc ต่อปีเพื่อไม่ให้ชนลิมิต 1MB ต่อ doc และไม่แตะข้อมูลปีเก่า
+const cloudDocIdOf = (uid, be) => be === BASE_BE ? uid : `${uid}_${be}`
+async function fetchCloud(uid, be) {
   try {
-    const snap = await getDoc(doc(fbDb, 'budgets', uid))
+    const snap = await getDoc(doc(fbDb, 'budgets', cloudDocIdOf(uid, be)))
     return snap.exists() ? (snap.data().data || null) : null
   } catch (e) { console.error('fetchCloud', e); return null }
 }
-async function pushCloud(uid, state) {
+async function pushCloud(uid, state, be) {
   try {
-    await setDoc(doc(fbDb, 'budgets', uid), { data: state, updatedAt: Date.now() })
+    await setDoc(doc(fbDb, 'budgets', cloudDocIdOf(uid, be)), { data: state, updatedAt: Date.now() })
     return true
   } catch (e) { console.error('pushCloud', e); return false }
 }
 
 // ── ส่งสรุปการเงินเดือนปัจจุบันขึ้น AGAPAE Widget (doc สาธารณะ agents/finance ในโปรเจกต์ agapae-studio) ──
 // widget อ่าน doc นี้เพื่อโชว์ panel การเงิน + ปฏิทินวันที่มีรายรับ/รายจ่าย
+// ส่งของ "ปีปัจจุบันจริง" เสมอ ไม่ว่าผู้ใช้กำลังดูปีไหนอยู่ (ถ้าดูปีอื่นอยู่ อ่านข้อมูลปีปัจจุบันจาก localStorage)
 const AGAPAE_FIN_DOC = 'https://firestore.googleapis.com/v1/projects/agapae-studio/databases/(default)/documents/agents/finance'
 const AGAPAE_PUB_KEY = 'AIzaSyCtIZVYmibm4Rwb878iEdnxHjvpVcLfs2E'
-async function pushWidgetFinance(state) {
+// คำนวณ fields ของ widget (ต้องเรียกใน withYear ของปีปัจจุบัน) — แยกออกมาเพื่อทดสอบได้
+function buildWidgetFields(state) {
+  const m = _TODAY.getMonth()
+  const sum = buildSummaryData(state, m)
+  // วันไหนมีรายรับ/รายจ่าย + รายละเอียดรายวัน (dayMap: วัน → [{t,n,a}])
+  const incDays = new Set(), expDays = new Set()
+  const dayMap = {}
+  const addDetail = (d,t,n,a) => {
+    d = Number(d); if (!(d>=1 && d<=dim(m))) return
+    ;(t==='income'?incDays:expDays).add(d)
+    ;(dayMap[d] = dayMap[d] || []).push({ t: t==='income'?'i':'e', n: String(n||(t==='income'?'รายรับ':'รายจ่าย')).slice(0,40), a: Math.round(Number(a||0)*100)/100 })
+  }
+  for (const [d,entries] of Object.entries(state.months[m].days||{}))
+    (entries||[]).forEach(e=>addDetail(d, e.type, e.companyName||e.category, e.amount))
+  ;(state.recurring||[]).forEach(r=>addDetail(r.day, r.type, r.name, r.amount))
+  ;(sum.customInc||[]).forEach(c=>(c.payDays||[]).forEach(d=>addDetail(d,'income',c.name, Number(c.amount||0)/(c.payDays.length||1))))
+  ;(sum.customExp||[]).forEach(c=>(c.payDays||[]).forEach(d=>addDetail(d,'expense',c.name, Number(c.amount||0)/(c.payDays.length||1))))
+  const intArr = set => ({ arrayValue:{ values:[...set].filter(v=>v>=1&&v<=dim(m)).sort((a,b)=>a-b).map(v=>({ integerValue:String(v) })) } })
+  return {
+    title:       { stringValue:'งบการเงินเดือนนี้' },
+    monthLabel:  { stringValue:`${MONTHS_TH[m]} ${BE_YEAR}` },
+    ceYear:      { integerValue:String(CE_YEAR) },
+    monthIdx:    { integerValue:String(m) },
+    daysInMonth: { integerValue:String(dim(m)) },
+    firstDow:    { integerValue:String(fdow(m)) },
+    income:      { doubleValue: sum.totalInc },
+    expense:     { doubleValue: sum.totalExp },
+    balance:     { doubleValue: sum.endBal },
+    net:         { doubleValue: sum.net },
+    daysLeft:    { integerValue:String(remDays(m)) },
+    todayThai:   { stringValue: todayLabel },
+    incDays:     intArr(incDays),
+    expDays:     intArr(expDays),
+    daysJson:    { stringValue: JSON.stringify(dayMap).slice(0,20000) },
+    by:          { stringValue:'budget2569 app' },
+    updatedAt:   { stringValue: new Date().toISOString() },
+  }
+}
+async function pushWidgetFinance(viewState, viewBE) {
   try {
-    if (!hasData(state) || _TODAY.getFullYear() !== CE_YEAR) return
-    const m = _TODAY.getMonth()
-    const sum = buildSummaryData(state, m)
-    // วันไหนมีรายรับ/รายจ่าย + รายละเอียดรายวัน (dayMap: วัน → [{t,n,a}])
-    const incDays = new Set(), expDays = new Set()
-    const dayMap = {}
-    const addDetail = (d,t,n,a) => {
-      d = Number(d); if (!(d>=1 && d<=dim(m))) return
-      ;(t==='income'?incDays:expDays).add(d)
-      ;(dayMap[d] = dayMap[d] || []).push({ t: t==='income'?'i':'e', n: String(n||(t==='income'?'รายรับ':'รายจ่าย')).slice(0,40), a: Math.round(Number(a||0)*100)/100 })
-    }
-    for (const [d,entries] of Object.entries(state.months[m].days||{}))
-      (entries||[]).forEach(e=>addDetail(d, e.type, e.companyName||e.category, e.amount))
-    ;(state.recurring||[]).forEach(r=>addDetail(r.day, r.type, r.name, r.amount))
-    ;(sum.customInc||[]).forEach(c=>(c.payDays||[]).forEach(d=>addDetail(d,'income',c.name, Number(c.amount||0)/(c.payDays.length||1))))
-    ;(sum.customExp||[]).forEach(c=>(c.payDays||[]).forEach(d=>addDetail(d,'expense',c.name, Number(c.amount||0)/(c.payDays.length||1))))
-    const intArr = set => ({ arrayValue:{ values:[...set].filter(v=>v>=1&&v<=dim(m)).sort((a,b)=>a-b).map(v=>({ integerValue:String(v) })) } })
-    const fields = {
-      title:       { stringValue:'งบการเงินเดือนนี้' },
-      monthLabel:  { stringValue:`${MONTHS_TH[m]} ${BE_YEAR}` },
-      ceYear:      { integerValue:String(CE_YEAR) },
-      monthIdx:    { integerValue:String(m) },
-      daysInMonth: { integerValue:String(dim(m)) },
-      firstDow:    { integerValue:String(fdow(m)) },
-      income:      { doubleValue: sum.totalInc },
-      expense:     { doubleValue: sum.totalExp },
-      balance:     { doubleValue: sum.endBal },
-      net:         { doubleValue: sum.net },
-      daysLeft:    { integerValue:String(remDays(m)) },
-      todayThai:   { stringValue: todayLabel },
-      incDays:     intArr(incDays),
-      expDays:     intArr(expDays),
-      daysJson:    { stringValue: JSON.stringify(dayMap).slice(0,20000) },
-      by:          { stringValue:'budget2569 app' },
-      updatedAt:   { stringValue: new Date().toISOString() },
-    }
+    const nowBE = _TODAY.getFullYear() + 543
+    if (!YEARS_BE.includes(nowBE)) return                      // ปีปัจจุบันยังไม่มีในแอป (เช่น ก่อน 2569) → ไม่ส่ง
+    const st = nowBE === viewBE ? viewState : loadStateFor(nowBE)
+    if (!hasData(st)) return
+    const fields = withYear(nowBE, () => buildWidgetFields(st))
     const mask = Object.keys(fields).map(k=>`updateMask.fieldPaths=${k}`).join('&')
     await fetch(`${AGAPAE_FIN_DOC}?key=${AGAPAE_PUB_KEY}&${mask}`, {
       method:'PATCH', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ fields }),
@@ -155,8 +166,23 @@ async function pushWidgetFinance(state) {
 /* ══════════════════════════════════════
    CONSTANTS
 ══════════════════════════════════════ */
-const CE_YEAR = 2026, BE_YEAR = 2569
-const STORAGE_KEY = 'budget-2569-v4'
+// ปีที่เลือกได้ (พ.ศ.) — จะเพิ่มปีถัดไป แค่เติมเลขต่อท้ายอาร์เรย์นี้ (เช่น 2571) ไม่ต้องแก้ที่อื่น
+const YEARS_BE = [2569, 2570]
+const BASE_BE  = YEARS_BE[0]   // ปีแรกใช้ path เดิม (localStorage 'budget-2569-v4' · Firestore budgets/{uid}) ห้ามเปลี่ยน
+// ปีที่กำลังดู — เปลี่ยนได้ผ่าน setActiveYear เท่านั้น (ทุก helper ด้านล่างอ่านค่านี้ตอนเรียก)
+let CE_YEAR = BASE_BE - 543, BE_YEAR = BASE_BE
+let STORAGE_KEY = 'budget-2569-v4'
+const storageKeyOf = be => `budget-${be}-v4`
+const setActiveYear = be => { BE_YEAR = be; CE_YEAR = be - 543; STORAGE_KEY = storageKeyOf(be) }
+// รันฟังก์ชันภายใต้ปีอื่นชั่วคราว (ใช้คำนวณปีก่อน/ปีปัจจุบันจริงโดยไม่กระทบปีที่กำลังดู) — fn ต้องเป็น sync
+const withYear = (be, fn) => { const prev = BE_YEAR; setActiveYear(be); try { return fn() } finally { setActiveYear(prev) } }
+// เปิดเว็บมาเลือกปีตามวันที่จริง — ถ้าปีนั้นยังไม่มีในแอป ใช้ปีที่ใกล้ที่สุด
+const defaultYearBE = () => {
+  const be = new Date().getFullYear() + 543
+  return YEARS_BE.includes(be) ? be : (be < BASE_BE ? BASE_BE : YEARS_BE[YEARS_BE.length-1])
+}
+setActiveYear(defaultYearBE())
+const toThaiDigits = n => String(n).replace(/\d/g, d => '๐๑๒๓๔๕๖๗๘๙'[d])
 const MONTHS_TH  = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม']
 const MONTHS_SHORT = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.']
 const DAY_NAMES  = ['อา','จ','อ','พ','พฤ','ศ','ส']
@@ -230,10 +256,11 @@ const normalizeState = (p) => {
   sweepStaleDays(months)   // ล้าง override วันที่เหลือของเดือนปัจจุบันที่ค้างจากวันก่อน → คิดอัตโนมัติตามวันนี้
   return { months, companies: Array.isArray(p?.companies)?p.companies:[], recurring: Array.isArray(p?.recurring)?p.recurring:[] }
 }
-const loadState = () => {
-  try { return normalizeState(JSON.parse(localStorage.getItem(STORAGE_KEY)||'{}')) }
+// อ่านข้อมูลของปี be จาก localStorage (ไม่เปลี่ยนปีที่กำลังดู)
+const loadStateFor = be => withYear(be, () => {
+  try { return normalizeState(JSON.parse(localStorage.getItem(storageKeyOf(be))||'{}')) }
   catch { return normalizeState({}) }
-}
+})
 // มีข้อมูลจริงหรือยัง (ใช้กันข้อมูลว่างทับข้อมูลจริงตอน sync)
 const hasData = (s) => {
   if (!s || !s.months) return false
@@ -248,7 +275,45 @@ const hasData = (s) => {
   }
   return false
 }
-const saveState = s => localStorage.setItem(STORAGE_KEY, JSON.stringify(s))
+const saveStateFor = (be, s) => localStorage.setItem(storageKeyOf(be), JSON.stringify(s))
+
+// ── เริ่มปีใหม่: ยกบริษัท + รายการประจำ + เงินยกมา (ยอดคงเหลือปลาย ธ.ค. ปีก่อน) มาให้ ──
+const round2 = n => Math.round(Number(n||0)*100)/100
+const prevYearState = be => YEARS_BE.includes(be-1) ? loadStateFor(be-1) : null
+const prevDecBalance = (prev, prevBE) => round2(withYear(prevBE, () => buildSummaryData(prev, 11).endBal))
+// สร้าง state เริ่มต้นของปี be จากปีก่อน — คืน null ถ้าไม่มีปีก่อน/ปีก่อนยังว่าง (เรียกเมื่อปี be ว่างเท่านั้น)
+function seedFromPrev(be) {
+  const prev = prevYearState(be)
+  if (!prev || !hasData(prev)) return null
+  const st = withYear(be, () => normalizeState({}))
+  st.companies = [...(prev.companies||[])]
+  st.recurring = (prev.recurring||[]).map(r => ({ ...r }))
+  st.months[0].settings.openingBalance = prevDecBalance(prev, be-1)
+  st.months[0].settings.openingFromPrev = true   // ยังเป็นค่ายกมาอัตโนมัติ — ตามยอด ธ.ค. ปีก่อนไปจนกว่าผู้ใช้จะแก้เอง
+  return st
+}
+// เงินยกมา ม.ค. ที่ยังไม่ถูกแก้เอง (openingFromPrev) → อัปเดตตามยอด ธ.ค. ปีก่อนล่าสุด (กรณีเปิดปีใหม่ก่อนสิ้นปี) · แก้เองแล้ว = ไม่แตะ
+function refreshCarry(st, be) {
+  const s0 = st.months[0].settings
+  if (!s0.openingFromPrev) return st
+  const prev = prevYearState(be)
+  if (!prev) return st
+  const bal = prevDecBalance(prev, be-1)
+  if (Number(s0.openingBalance) === bal) return st
+  return { ...st, months: { ...st.months, 0: { ...st.months[0], settings: { ...s0, openingBalance: bal } } } }
+}
+// state ตั้งต้นของปี be: ข้อมูลในเครื่อง → ถ้าว่างและมีปีก่อน ใช้ seed (ไม่เขียนทับถ้ามีข้อมูลแล้ว)
+const loadYearState = be => {
+  const st = loadStateFor(be)
+  if (!hasData(st)) {
+    const seed = seedFromPrev(be)
+    if (seed) { saveStateFor(be, seed); return seed }
+    return st
+  }
+  const fresh = withYear(be, () => refreshCarry(st, be))
+  if (fresh !== st) saveStateFor(be, fresh)
+  return fresh
+}
 
 /* ══════════════════════════════════════
    REDUCER / DISPATCH
@@ -261,7 +326,13 @@ function applyAction(prev, action) {
   const upSettings = patch => upMonth({ settings: { ...mo.settings, ...patch } })
 
   switch(action.type) {
-    case 'UPDATE_SETTINGS': return upSettings(action.settings)
+    case 'UPDATE_SETTINGS': {
+      let patch = action.settings
+      // ผู้ใช้แก้เงินยกมา ม.ค. เอง → เลิกตามยอดปีก่อนอัตโนมัติ
+      if (m===0 && mo.settings.openingFromPrev && 'openingBalance' in patch && Number(patch.openingBalance)!==Number(mo.settings.openingBalance))
+        patch = { ...patch, openingFromPrev:false }
+      return upSettings(patch)
+    }
     case 'ADD_CUSTOM_ITEM': return upSettings({ customItems: [...(mo.settings.customItems||[]), {...action.item, id:genId()}] })
     case 'REMOVE_CUSTOM_ITEM': return upSettings({ customItems: (mo.settings.customItems||[]).filter(c=>c.id!==action.itemId) })
     case 'UPDATE_CUSTOM_ITEM': return upSettings({ customItems: (mo.settings.customItems||[]).map(c=>c.id===action.itemId?{...c,...action.updates}:c) })
@@ -1480,7 +1551,9 @@ function LoginScreen() {
    MAIN APP
 ══════════════════════════════════════ */
 function App() {
-  const [state,   setState]   = useState(loadState)
+  const [year,    setYear]    = useState(defaultYearBE)   // พ.ศ. ที่กำลังดู
+  setActiveYear(year)   // ให้ helper/แม่แบบทุกตัวอ่านปีเดียวกับที่ render อยู่
+  const [state,   setState]   = useState(() => loadYearState(year))
   const [month,   setMonth]   = useState(() => new Date().getMonth())
   const [selDay,  setSelDay]  = useState(null)
   const [showSettings, setShowSettings] = useState(false)
@@ -1491,7 +1564,7 @@ function App() {
   const [session,   setSession]   = useState(null)
   const [authReady, setAuthReady] = useState(!cloudEnabled)   // ไม่มี cloud → พร้อมทันที (offline)
   const [cloud,     setCloud]     = useState('idle')      // idle|saving|saved|error
-  const saveTimer = useRef(null)
+  const saveTimers = useRef({})   // debounce การ push cloud แยกต่อปี (สลับปีระหว่างรอ ข้อมูลปีเดิมต้องไม่หลุด)
 
   // ฟังสถานะ login ของ Firebase
   useEffect(() => {
@@ -1500,55 +1573,81 @@ function App() {
     return unsub
   }, [])
 
-  // เมื่อ login แล้ว → ดึงข้อมูลจาก cloud (หรือดันข้อมูลเครื่องนี้ขึ้นถ้า cloud ว่าง)
+  // เมื่อ login แล้ว (หรือสลับปี) → ดึงข้อมูลปีนั้นจาก cloud (หรือดันข้อมูลเครื่องนี้ขึ้นถ้า cloud ว่าง)
   useEffect(() => {
     if (!cloudEnabled || !session) return
     let cancelled = false
+    const y = year
+    // รับข้อมูลจาก cloud: ปีใหม่ที่ยังตามยอดยกมาอัตโนมัติ → อัปเดตเงินยกมา แล้วดันกลับขึ้น cloud
+    const adopt = async (cloudData) => {
+      const norm  = withYear(y, () => normalizeState(cloudData))
+      const fresh = withYear(y, () => refreshCarry(norm, y))
+      setState(fresh); saveStateFor(y, fresh)
+      if (fresh !== norm) { const ok = await pushCloud(session.uid, fresh, y); if (!cancelled) setCloud(ok ? 'saved' : 'error') }
+    }
     ;(async () => {
-      const cloudData = await fetchCloud(session.uid)
+      const cloudData = await fetchCloud(session.uid, y)
       if (cancelled) return
       if (cloudData && hasData(cloudData)) {
-        const norm = normalizeState(cloudData)   // cloud มีข้อมูลจริง → ใช้ของ cloud
-        setState(norm); saveState(norm); setCloud('saved')
+        setCloud('saved')
+        await adopt(cloudData)   // cloud มีข้อมูลจริง → ใช้ของ cloud
       } else if (hasData(state)) {
-        const ok = await pushCloud(session.uid, state)   // cloud ว่าง แต่เครื่องนี้มีข้อมูล → ดันขึ้น
-        setCloud(ok ? 'saved' : 'error')
+        const ok = await pushCloud(session.uid, state, y)   // cloud ว่าง แต่เครื่องนี้มีข้อมูล (หรือเพิ่ง seed ปีใหม่) → ดันขึ้น
+        if (!cancelled) setCloud(ok ? 'saved' : 'error')
       } else {
         setCloud('saved')   // ว่างทั้งคู่ ไม่ต้องทำอะไร
       }
     })()
     // เปิดสลับหน้าต่าง/กลับมาที่แอป → ดึงข้อมูลล่าสุดจาก cloud (เฉพาะถ้า cloud มีข้อมูลจริง)
     const onFocus = async () => {
-      const c = await fetchCloud(session.uid)
-      if (c && hasData(c)) { const n = normalizeState(c); setState(n); saveState(n) }
+      const c = await fetchCloud(session.uid, y)
+      if (!cancelled && c && hasData(c)) await adopt(c)
     }
     window.addEventListener('focus', onFocus)
     return () => { cancelled = true; window.removeEventListener('focus', onFocus) }
-  }, [session])
+  }, [session, year])
 
-  // ดันสรุปการเงินเดือนปัจจุบันขึ้น AGAPAE Widget ทุกครั้งที่เปิด/แก้ข้อมูล (debounce 1.2s)
+  // ดันสรุปการเงินเดือนปัจจุบัน (ของปีปัจจุบันจริง) ขึ้น AGAPAE Widget ทุกครั้งที่เปิด/แก้ข้อมูล (debounce 1.2s)
   const finTimer = useRef(null)
   useEffect(() => {
     clearTimeout(finTimer.current)
-    finTimer.current = setTimeout(() => pushWidgetFinance(state), 1200)
+    finTimer.current = setTimeout(() => pushWidgetFinance(state, year), 1200)
     return () => clearTimeout(finTimer.current)
-  }, [state])
+  }, [state, year])
+
+  // title ตามปีที่เลือก
+  useEffect(() => { document.title = `บัญชีรายรับ-รายจ่าย ปี ${toThaiDigits(year)}` }, [year])
 
   const dispatch = useCallback((action) => {
+    const y = year   // ล็อกปีไว้ตอนสั่ง — save ลง key/doc ของปีนี้เสมอ
     setState(prev => {
       const next = applyAction(prev, action)
-      saveState(next)
+      saveStateFor(y, next)
       if (cloudEnabled && session) {
         setCloud('saving')
-        clearTimeout(saveTimer.current)
-        saveTimer.current = setTimeout(async () => {
-          const ok = await pushCloud(session.uid, next)
+        clearTimeout(saveTimers.current[y])
+        saveTimers.current[y] = setTimeout(async () => {
+          const ok = await pushCloud(session.uid, next, y)
           setCloud(ok ? 'saved' : 'error')
         }, 700)
       }
       return next
     })
-  }, [session])
+  }, [session, year])
+
+  // สลับปี (ข้ามปีจาก ธ.ค.→ม.ค. ส่ง m มาด้วย)
+  const switchYear = (be, m) => {
+    if (be === year || !YEARS_BE.includes(be)) return
+    setActiveYear(be)
+    setState(loadYearState(be))
+    setYear(be)
+    setSelDay(null)
+    if (m !== undefined) setMonth(m)
+  }
+  const canPrev = month > 0 || YEARS_BE.includes(year-1)
+  const canNext = month < 11 || YEARS_BE.includes(year+1)
+  const goPrev  = () => month > 0 ? setMonth(month-1) : switchYear(year-1, 11)
+  const goNext  = () => month < 11 ? setMonth(month+1) : switchYear(year+1, 0)
 
   const logout = async () => { if (cloudEnabled) { await signOut(fbAuth); setCloud('idle') } }
 
@@ -1597,13 +1696,20 @@ function App() {
       <!-- Month Nav -->
       <div class="bg-blue-700 text-white no-print">
         <div class="max-w-4xl mx-auto px-4 py-2 flex items-center justify-between">
-          <button onClick=${()=>setMonth(m=>Math.max(0,m-1))} disabled=${month===0}
+          <button onClick=${goPrev} disabled=${!canPrev} aria-label=${month===0&&canPrev?'ธันวาคมปีก่อน':'เดือนก่อน'}
             class="w-9 h-9 flex items-center justify-center rounded-full hover:bg-blue-600 disabled:opacity-25 disabled:cursor-not-allowed transition-colors text-xl">‹</button>
           <div class="text-center">
             <div class="text-xl font-bold">${MONTHS_TH[month]}</div>
-            <div class="text-blue-300 text-xs">พ.ศ. ${BE_YEAR}</div>
+            <div class="flex justify-center gap-1 mt-0.5" role="group" aria-label="เลือกปี พ.ศ.">
+              ${YEARS_BE.map(be=>html`
+                <button key=${be} onClick=${()=>switchYear(be)} aria-pressed=${be===year}
+                  class="px-2.5 py-0.5 rounded-full text-xs transition-colors ${be===year?'bg-white text-blue-700 font-bold':'text-blue-200 border border-blue-400/60 hover:bg-blue-600 hover:text-white'}">
+                  พ.ศ. ${be}
+                </button>
+              `)}
+            </div>
           </div>
-          <button onClick=${()=>setMonth(m=>Math.min(11,m+1))} disabled=${month===11}
+          <button onClick=${goNext} disabled=${!canNext} aria-label=${month===11&&canNext?'มกราคมปีถัดไป':'เดือนถัดไป'}
             class="w-9 h-9 flex items-center justify-center rounded-full hover:bg-blue-600 disabled:opacity-25 disabled:cursor-not-allowed transition-colors text-xl">›</button>
         </div>
         <div class="max-w-4xl mx-auto px-4 pb-2 overflow-x-auto">
